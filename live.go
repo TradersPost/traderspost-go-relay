@@ -317,7 +317,7 @@ func (l *line) run(ctx context.Context) {
 	for failures := 0; ctx.Err() == nil; {
 		l.person.lock.Lock()
 		l.lock.Lock()
-		stream := traderspost.NewStream(l.client.Streaming, l.endpoint)
+		stream := traderspost.NewStream(l.client.Streaming, l.endpoint, traderspost.WithStreamDialer(dialStream), traderspost.WithStreamSubscription(standIn(l.endpoint)))
 		l.stream = stream
 		for _, one := range l.person.owned[l.endpoint] {
 			stream.Subscribe(one)
@@ -351,6 +351,44 @@ func (l *line) run(ctx context.Context) {
 	l.end(closeRemoved, "access_removed", nil)
 }
 
+// standInID is the id of a subscription that is never sent. The SDK ends a stream when TradersPost refused its last subscription, and then one
+// wrong question of a device would disconnect all devices of the person.
+const standInID = "stand-in"
+
+func standIn(endpoint traderspost.StreamEndpoint) traderspost.StreamSubscription {
+	one := traderspost.TradingSubscription()
+	switch endpoint {
+	case traderspost.MarketStream:
+		one = traderspost.QuoteSubscription("AAPL")
+	case traderspost.EventsStream:
+		one = traderspost.AppEventSubscription()
+	}
+	one.ID = standInID
+
+	return one
+}
+
+// upstreamConn sends everything but the stand-in.
+type upstreamConn struct{ *websocket.Conn }
+
+func (c upstreamConn) Write(ctx context.Context, kind websocket.MessageType, raw []byte) error {
+	var asked command
+	if json.Unmarshal(raw, &asked) == nil && asked.ID == standInID {
+		return nil
+	}
+
+	return c.Conn.Write(ctx, kind, raw)
+}
+
+func dialStream(ctx context.Context, url string, options *websocket.DialOptions) (traderspost.StreamConn, *http.Response, error) {
+	conn, answer, err := websocket.Dial(ctx, url, options)
+	if err != nil {
+		return nil, answer, err
+	}
+
+	return upstreamConn{conn}, answer, nil
+}
+
 // another moves on to another device of the person when TradersPost does not take the sign-in of this one any more.
 func (l *line) another(err error) {
 	l.lock.Lock()
@@ -358,10 +396,11 @@ func (l *line) another(err error) {
 	l.lock.Unlock()
 	switch {
 	case who == nil:
+	case errors.Is(err, traderspost.ErrStreamAccessRemoved):
+		// Also a 401 of the gateway, which is about a ticket. The API took the sign-in a moment ago, so nobody is signed out.
+		l.person.last(who)
 	case errors.Is(err, traderspost.ErrAuthentication):
 		l.person.live.gate.forget(who)
-	case errors.Is(err, traderspost.ErrStreamAccessRemoved):
-		l.person.last(who)
 	}
 }
 
