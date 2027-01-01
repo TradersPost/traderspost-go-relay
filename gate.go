@@ -398,6 +398,10 @@ func (g *gate) drop(who *session) {
 
 // --- The calls ------------------------------------------------------------------------------------------------------------------------
 
+// elsewhere finds the parts of a path that lead to another one: . and .., also between encoded slashes, and %2e, which stands for a dot. No
+// pattern of Allowed can let them through.
+var elsewhere = regexp.MustCompile(`(?i)%2e|(?:^|[/\\]|%2f|%5c)\.\.?(?:$|[/\\]|%2f|%5c)`)
+
 // passOn sends an allowed call to TradersPost, once. It is never repeated: an order without an answer may have reached the broker.
 func (g *gate) passOn(w http.ResponseWriter, r *http.Request) error {
 	who, err := g.session(r)
@@ -406,7 +410,7 @@ func (g *gate) passOn(w http.ResponseWriter, r *http.Request) error {
 	}
 	// As it came: r.URL.Path is decoded.
 	path, _, _ := strings.Cut(r.RequestURI, "?")
-	if strings.Contains(strings.ToLower(path), "%2e") || !slices.ContainsFunc(g.app.Allowed, func(one Allow) bool {
+	if elsewhere.MatchString(path) || !slices.ContainsFunc(g.app.Allowed, func(one Allow) bool {
 		return one.Method == r.Method && one.Path.MatchString(path)
 	}) {
 		return &refused{http.StatusForbidden, "not_allowed_here", "The server of this app does not pass on this call."}

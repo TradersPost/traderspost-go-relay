@@ -271,6 +271,20 @@ func TestOnlyAllowedCallsArePassedOn(t *testing.T) {
 	equal(c, len(c.fake.calls), before)
 }
 
+func TestNoPatternLetsACallLeadElsewhere(t *testing.T) {
+	before := allowed
+	t.Cleanup(func() { allowed = before })
+	allowed = []Allow{{"POST", regexp.MustCompile(`^/v1/connection-accounts/[^/]+/orders$`)}}
+	c := start(t)
+	token := c.signIn()
+	c.status(200, "POST", "/v1/connection-accounts/a..b%2Fc/orders", token)
+	sent := len(c.fake.calls)
+	for _, part := range []string{"..", ".", "%2E%2e", "a%2F..", "..%2fa", "a%5C.."} {
+		c.status(403, "POST", "/v1/connection-accounts/"+part+"/orders", token)
+	}
+	equal(c, len(c.fake.calls), sent)
+}
+
 func TestACallIsSentOnceEvenWithoutAnAnswer(t *testing.T) {
 	before := allowed
 	t.Cleanup(func() { allowed = before })
