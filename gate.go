@@ -447,10 +447,8 @@ func (g *gate) passOn(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return &refused{http.StatusGatewayTimeout, "no_answer", "TradersPost did not answer. The call may have arrived: look before you repeat it."}
 	}
-	if opening {
-		if err := g.live.session(w, r, who, answer, content); !errors.Is(err, errNotASession) {
-			return err
-		}
+	if opening && answer.StatusCode == http.StatusCreated {
+		return g.live.session(w, r, who, content)
 	}
 	if change != nil && g.app.After != nil {
 		change.Status, change.Answer = answer.StatusCode, content
@@ -506,6 +504,8 @@ func (g *gate) session(r *http.Request) (*session, error) {
 }
 
 var (
+	errTradersPostFailed = &refused{http.StatusBadGateway, "traderspost_failed", "TradersPost did not do this."}
+
 	errNobody = &refused{http.StatusUnauthorized, "unauthorized", "Sign in first."}
 	// Not a 401, as the client would sign out. The call was not sent.
 	errNotReady = &refused{http.StatusServiceUnavailable, "not_ready", "Nothing was sent. Try again in a moment."}
@@ -589,13 +589,17 @@ func (s *session) accessToken(ctx context.Context) (string, error) {
 	vault := s.gate.vault
 	back, err := vault.hold(ctx, "renew/"+s.key, renewalLasts)
 	if err != nil {
-		return "", err
+		log.Printf("A token was not renewed, as the store failed: %v", err)
+
+		return "", errNotReady
 	}
 	defer back()
 	var now saved
 	found, err := vault.load(ctx, s.at(), &now)
 	if err != nil {
-		return "", err
+		log.Printf("A token was not renewed, as the store failed: %v", err)
+
+		return "", errNotReady
 	}
 	if !found || now.Tokens.Refresh == "" && now.Tokens.expired() {
 		return "", errSignInEnded

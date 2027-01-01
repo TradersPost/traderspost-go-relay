@@ -50,6 +50,8 @@ type fakeTradersPost struct {
 	silent, busy, closed bool
 	// lost takes a renewal, and loses the answer.
 	lost bool
+	// odd is the answer to the call that opens the live data.
+	odd string
 }
 
 func (f *fakeTradersPost) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -92,6 +94,8 @@ func (f *fakeTradersPost) RoundTrip(r *http.Request) (*http.Response, error) {
 		no.Header.Set("Content-Type", "application/problem+json")
 
 		return no, nil
+	case f.odd != "" && path == "/v1/streaming/sessions":
+		return answer(201, f.odd), nil
 	case path == "/v1/account":
 		return answer(200, testAccount), nil
 	default:
@@ -389,6 +393,15 @@ func TestASignInEndsWhenTheNewTokensWereLost(t *testing.T) {
 	c.status(401, "GET", "/v1/account", token)
 	c.status(401, "GET", "/hello", token)
 	equal(c, len(c.fake.to("/oauth/token")), 3)
+}
+
+func TestASessionThatCannotBeReadIsNotPassedOn(t *testing.T) {
+	c := start(t)
+	// The pretend TradersPost answers 201 without endpoints that can be read.
+	c.fake.odd = `{"endpoints": [{"ticket": "theirs"}]}`
+	answer := c.call("POST", "/v1/streaming/sessions", c.signIn(), "{}")
+	equal(t, answer.Code, 502)
+	equal(t, strings.Contains(answer.Body.String(), "theirs"), false)
 }
 
 func TestACallCanBeTooLarge(t *testing.T) {

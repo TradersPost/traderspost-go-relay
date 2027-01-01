@@ -530,11 +530,12 @@ type device struct {
 
 // session answers the call that opens the live data. It goes to TradersPost with the token of the device, so somebody who lost access gets no further.
 // Then the addresses and the tickets of TradersPost are replaced by those of this server.
-func (r *live) session(w http.ResponseWriter, q *http.Request, who *session, answer *http.Response, content []byte) error {
+func (r *live) session(w http.ResponseWriter, q *http.Request, who *session, content []byte) error {
 	body := fields(content)
 	var endpoints map[string]map[string]json.RawMessage
-	if answer.StatusCode != http.StatusCreated || json.Unmarshal(body["endpoints"], &endpoints) != nil {
-		return errNotASession
+	if json.Unmarshal(body["endpoints"], &endpoints) != nil {
+		// Never passed on as it is: there can be tickets of TradersPost in it.
+		return errTradersPostFailed
 	}
 	at := "ws" + strings.TrimPrefix(r.gate.address, "http")
 	ends := time.Now().Add(ticketLasts)
@@ -551,8 +552,6 @@ func (r *live) session(w http.ResponseWriter, q *http.Request, who *session, ans
 
 	return nil
 }
-
-var errNotASession = errors.New("not a streaming session")
 
 // take gives the sign-in of a ticket, once, and nil when it is not for this endpoint or too old, or the person signed out.
 func (r *live) take(ctx context.Context, secret string, endpoint traderspost.StreamEndpoint) (*session, error) {
