@@ -29,6 +29,7 @@ type fakeStream struct {
 	changes sync.Mutex
 	sockets []*fakeSocket
 	refused map[string]bool // tokens that TradersPost no longer takes
+	busy    atomic.Int32    // how many handshakes it refuses
 	orders  []string
 }
 
@@ -70,6 +71,11 @@ func (f *fakeStream) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func (f *fakeStream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if f.busy.Add(-1) >= 0 {
+		w.WriteHeader(http.StatusUnauthorized)
+
+		return
+	}
 	socket, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"traderspost.v1"}})
 	if err != nil {
 		return
@@ -88,6 +94,11 @@ func (f *fakeStream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var asked frame
 		_ = json.Unmarshal(raw, &asked)
 		if asked["op"] == "subscribe" {
+			if channels, _ := json.Marshal(asked["channels"]); string(channels) == `["nonsense"]` {
+				one.say(frame{"type": "error", "id": asked["id"], "code": "not_found", "message": "No such thing."})
+
+				continue
+			}
 			one.count++
 			id := fmt.Sprintf("theirs-%d", one.count)
 			asked["given"] = id
@@ -331,6 +342,21 @@ func yourCode(heard chan<- traderspost.StreamMessage) func(*Config) {
 	}
 }
 
+func TestARefusedSubscriptionIsToldAndTheConnectionStays(t *testing.T) {
+	c, fake := startLive(t, nil)
+	one := c.phone(c.signIn(), "trading")
+	for range 2 {
+		one.ask(frame{"op": "subscribe", "id": "bad", "channels": []string{"nonsense"}})
+		got := one.next()
+		equal(t, got["type"], any("error"))
+		equal(t, got["id"], any("bad"))
+	}
+	one.subscribe(frame{"channels": []string{"orders"}})
+	equal(t, fake.connections("trading"), 1)
+	// What stands in for a subscription is not sent.
+	equal(t, fmt.Sprint(fake.socket("trading", 1).next(t, "subscribe")["channels"]), "[orders]")
+}
+
 func TestYourOwnCodeHearsOrdersAndPricesWithNoDevice(t *testing.T) {
 	heard := make(chan traderspost.StreamMessage, 10)
 	c, fake := startLive(t, yourCode(heard))
@@ -404,6 +430,20 @@ func TestTheOthersGoOnWithATokenThatStillWorks(t *testing.T) {
 	if again := fake.socket("market", 2); again.token == up.token {
 		t.Error("It went on with the token that was refused.")
 	}
+}
+
+func TestARefusedHandshakeSignsNobodyOut(t *testing.T) {
+	c, fake := startLive(t, nil)
+	token := c.signIn()
+	fake.busy.Store(2) // after which the SDK gives up
+	socket, _, err := dial(c.open(token)["trading"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	waits := &phone{c, token, socket}
+	equal(t, waits.closed(), closeRestart)
+	fake.socket("trading", 1) // it is tried until TradersPost takes one
+	c.phone(token, "trading").subscribe(frame{"channels": []string{"orders"}})
 }
 
 func TestATicketWorksOnceAndOnlyForItsEndpoint(t *testing.T) {
