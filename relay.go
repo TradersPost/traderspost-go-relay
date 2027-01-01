@@ -161,9 +161,9 @@ func (h handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &no):
 	case errors.As(err, &failed), errors.As(err, &signIn):
 		// TradersPost refused a call of your own, or did not answer.
-		no = &refused{http.StatusBadGateway, "traderspost_failed", "TradersPost did not do this."}
+		no = errTradersPostFailed
 		if failed != nil && failed.StatusCode >= 400 {
-			no.status = failed.StatusCode
+			no = &refused{failed.StatusCode, no.code, no.detail}
 		}
 	default:
 		log.Printf("A request failed: %v", err)

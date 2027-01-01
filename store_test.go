@@ -83,6 +83,37 @@ func TestNobodyIsSignedOutWhenTheStoreFails(t *testing.T) {
 	process(t, fake, store, secret).status(200, "GET", "/v1/account", token)
 }
 
+func TestACallIsNotSentWhenTheStoreFailsAtARenewal(t *testing.T) {
+	fake, store := newFake(), MemoryStore()
+	fake.lasts = 30
+	failing := &breaks{Store: store}
+	c := process(t, fake, failing, secret)
+	token := c.signIn()
+	failing.now = true
+	for _, path := range []string{"/v1/account", "/hello"} {
+		answer := c.call("GET", path, token, "")
+		equal(t, answer.Code, 503)
+		equal(t, strings.Contains(answer.Body.String(), `"code":"not_ready"`), true)
+	}
+	equal(t, len(fake.to("/v1/account")), 0)
+	failing.now = false
+	c.status(200, "GET", "/v1/account", token)
+}
+
+// breaks is a store that stops to answer.
+type breaks struct {
+	Store
+	now bool
+}
+
+func (b *breaks) Claim(ctx context.Context, key, holder string, lasts time.Duration) (bool, error) {
+	if b.now {
+		return false, errors.New("gone")
+	}
+
+	return b.Store.Claim(ctx, key, holder, lasts)
+}
+
 func TestTheStoreNeverGetsATokenThatCanBeRead(t *testing.T) {
 	fake, store := newFake(), MemoryStore()
 	c := process(t, fake, store, secret)
